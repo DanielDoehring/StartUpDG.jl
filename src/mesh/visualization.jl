@@ -82,7 +82,8 @@ Exports `data` into a vtk-file for visualization.
 - `rd` is a reference element data/`RefElemData` object. 
 - `md` is a `MeshData` object
 - `dataname` is an array of strings with names of the associated data
-- `equi_dist_nodes` flag if points should be interpolated to equidstant nodes
+- `equi_dist_nodes` flag if points should be interpolated to equidstant nodes. If `false`, the
+  data at the solution nodes is written directly (see [`MeshData_to_vtk`](@ref)).
 
 The argument `data` can be any of the following:
 - an array of matrices of plotting data, where each matrix is size `num_nodes` by `num_elements`.
@@ -116,13 +117,27 @@ Translate the given mesh into a vtk-file.
 `data` holds an array of matrices (of size `num_nodes` by `num_elements`) with plotting data
 `dataname` is an array of strings with name of the associated data
 `write_data`, flag if data should be written or not (e.g., if data is not written, only the mesh will be saved as output)
-`equi_dist_nodes` flag if points should be interpolated to equidstant nodes
+`equi_dist_nodes` flag if points should be interpolated to equidstant nodes. If `true`, the
+data is interpolated to the plotting nodes `rd.rstp` and written as VTK Lagrange cells of degree
+`rd.Nplot`. If `false`, the data at the solution nodes `rd.rst` is written directly as VTK
+Lagrange cells of degree `rd.N` (see [`SUD_solution_nodes_to_vtk_order`](@ref)).
 """
 function MeshData_to_vtk(md::MeshData, rd::RefElemData, data, dataname, filename,
                          write_data = false, equi_dist_nodes = true)
+    if equi_dist_nodes == true
+        # Compute the permutation between the StartUpDG order of the plotting points
+        # (of degree `rd.Nplot`) and vtk
+        perm = SUD_to_vtk_order(rd)
+        coords = map(x -> vec(rd.Vp * x), md.xyz)
+        data = [rd.Vp * data_i for data_i in data]
+    else # don't interpolate
+        # Compute the permutation between the StartUpDG order of the solution nodes
+        # (of degree `rd.N`) and vtk. This throws an error if the solution nodes cannot be
+        # mapped to a VTK Lagrange cell (e.g., for SBP approximations on simplices).
+        perm = SUD_solution_nodes_to_vtk_order(rd)
+        coords = vec.(md.xyz)
+    end
 
-    # Compute the permutation between the StartUpDG order of points and vtk
-    perm = SUD_to_vtk_order(rd)
     # The number of points per element
     num_lagrange_points = length(perm)
     vtk_cell_type = type_to_vtk(rd.element_type)
@@ -130,17 +145,6 @@ function MeshData_to_vtk(md::MeshData, rd::RefElemData, data, dataname, filename
     # Construction of the vtkfile
     cells = [MeshCell(vtk_cell_type, perm .+ ((i - 1) * num_lagrange_points))
              for i in 1:(md.num_elements)]
-
-    if equi_dist_nodes == true
-        coords = map(x -> vec(rd.Vp * x), md.xyz)
-        data = [rd.Vp * data_i for data_i in data]
-    else # don't interpolate
-        if (rd.approximation_type isa SBP) && (rd.element_type isa AbstractSimplexElement)
-            error("Support for non-interpolated SBP approximations is not supported on simplices.")
-        else # if polynomial
-            coords = vec.(md.xyz)
-        end
-    end
 
     vtkfile = vtk_grid(filename, coords..., cells)
 

@@ -505,6 +505,93 @@ function SUD_to_vtk_order(rd::RefElemData{DIM}) where {DIM}
 end
 
 """
+    SUD_solution_nodes_to_vtk_order(rd::RefElemData)
+
+Compute the permutation of the solution nodes `rd.rst` into the node order of a VTK Lagrange
+cell of degree `rd.N`. This is used to write the solution nodes without interpolating to the
+equidistant plotting nodes `rd.rstp` (see [`SUD_to_vtk_order`](@ref)).
+
+VTK Lagrange cells identify nodes by their topological position within the element, while the
+solution nodes are in general not equidistant. Thus, we map each solution node to the
+equidistant node at the same topological position and match these against the VTK node order:
+- in tensor product directions, each coordinate is replaced by the equidistant 1D node with the
+  same index (in ascending order),
+- on simplices (and the triangles of wedges), the warp & blend nodes `nodes(elem, N)` are
+  constructed by moving the equidistant nodes `equi_nodes(elem, N)`, such that each node is
+  replaced by the equidistant node it is constructed from.
+
+Throws an `ArgumentError` if the solution nodes cannot be mapped to a VTK Lagrange cell (e.g.,
+for `SBP` approximations on simplices).
+"""
+function SUD_solution_nodes_to_vtk_order(rd::RefElemData{DIM}) where {DIM}
+    # For tensor-product elements in which the polynomial degree is a tuple, we currently
+    # only support elements with the same polynomial degree in all directions.
+    if length(rd.N) > 1
+        @assert length(Set(rd.N))==1 "`order` must have equal elements."
+        order = first(rd.N)
+    else
+        order = rd.N
+    end
+
+    nodes_equi = equidistant_counterparts(rd.element_type, rd.rst, order)
+
+    vtk_nodes = vtk_order(rd.element_type, order)
+    vtk_formatted = ntuple(i -> vtk_nodes[i, :], DIM)
+    perm = match_coordinate_vectors(vtk_formatted, nodes_equi, tol = 100 * eps())
+    if length(perm) != length(first(rd.rst)) || !isperm(perm)
+        throw(ArgumentError("the solution nodes of `rd` cannot be mapped to the nodes of a " *
+                            "VTK Lagrange cell of degree $order; interpolate to equidistant " *
+                            "nodes instead (`equi_dist_nodes = true`)"))
+    end
+    return perm
+end
+
+# Map the nodes `rst` of `elem` to the equidistant nodes at the same topological position
+# (see `SUD_solution_nodes_to_vtk_order`).
+function equidistant_counterparts(::Union{Quad, Hex}, rst, order)
+    return map(x -> equidistant_counterparts_1D(x, order), rst)
+end
+
+function equidistant_counterparts(elem::Union{Tri, Tet}, rst, order)
+    return equidistant_counterparts_simplex(elem, rst, order)
+end
+
+# wedge nodes are a tensor product of triangle nodes (r, s) and 1D nodes (t)
+function equidistant_counterparts(::Wedge, rst, order)
+    r, s, t = rst
+    r_equi, s_equi = equidistant_counterparts_simplex(Tri(), (r, s), order)
+    t_equi = equidistant_counterparts_1D(t, order)
+    return r_equi, s_equi, t_equi
+end
+
+# Replace each coordinate in `x` by the equidistant 1D node with the same index among the
+# sorted distinct values of `x`, which must consist of `order + 1` values.
+function equidistant_counterparts_1D(x, order; tol = 100 * eps())
+    x_sorted = sort(x)
+    # keep the first value and every value that differs from its predecessor by more than `tol`
+    x_distinct = x_sorted[[true; diff(x_sorted) .> tol]]
+    if length(x_distinct) != order + 1
+        throw(ArgumentError("the solution nodes are not a tensor product of $(order + 1) 1D " *
+                            "nodes; interpolate to equidistant nodes instead " *
+                            "(`equi_dist_nodes = true`)"))
+    end
+    x_equi = equi_nodes(Line(), order)
+    return map(x_i -> x_equi[searchsortedlast(x_distinct, x_i + tol)], x)
+end
+
+# Replace each node in `rst` by the equidistant node from which the corresponding warp & blend
+# node of `nodes(elem, order)` is constructed.
+function equidistant_counterparts_simplex(elem, rst, order)
+    p = match_coordinate_vectors(rst, nodes(elem, order), tol = 100 * eps())
+    if any(iszero, p)
+        throw(ArgumentError("the solution nodes are not the warp & blend nodes " *
+                            "`nodes($elem, $order)`; interpolate to equidistant nodes instead " *
+                            "(`equi_dist_nodes = true`)"))
+    end
+    return map(x -> x[p], equi_nodes(elem, order))
+end
+
+"""
     type_to_vtk(elem::Tri)
     return the VTK-type
 """

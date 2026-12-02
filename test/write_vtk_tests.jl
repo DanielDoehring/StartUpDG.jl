@@ -73,7 +73,8 @@
     @testset "VTK order of degree 3 Wedge" begin
         pcoords = [0 3 0 0 3 0 1 2 2 1 0 0 1 2 2 1 0 0 0 0 3 3 0 0 1 1 1 2 1 2 2 1 2 1 0 0 0 0 1 1;
                    0 0 3 0 0 3 0 0 1 2 2 1 0 0 1 2 2 1 0 0 0 0 3 3 1 1 0 0 0 0 1 2 1 2 2 1 2 1 1 1;
-                   0 0 0 3 3 3 0 0 0 0 0 0 3 3 3 3 3 3 1 2 1 2 1 2 0 3 1 1 2 2 1 1 2 2 1 1 2 2 1 2] / 3
+                   0 0 0 3 3 3 0 0 0 0 0 0 3 3 3 3 3 3 1 2 1 2 1 2 0 3 1 1 2 2 1 1 2 2 1 1 2 2 1 2] /
+                  3
         # map the VTK reference wedge to the vertices of the StartUpDG reference wedge
         # using the linear wedge shape functions
         vertices = deg_one_order(Wedge())
@@ -81,7 +82,7 @@
         for i in axes(pcoords, 2)
             r, s, t = pcoords[:, i]
             shape_functions = [(1 - r - s) * (1 - t), r * (1 - t), s * (1 - t),
-                               (1 - r - s) * t, r * t, s * t]
+                (1 - r - s) * t, r * t, s * t]
             expected[:, i] = vertices * shape_functions
         end
         @test StartUpDG.vtk_order(Wedge(), 3) ≈ expected
@@ -101,6 +102,52 @@
         offset = 6 + 9 * (order - 1)
         nodes_vtk = StartUpDG.vtk_order(Wedge(), order)
         @test nodes_vtk[:, offset .+ (1:size(expected, 2))] ≈ expected
+    end
+
+    # Without interpolation to equidistant nodes (`equi_dist_nodes = false`), the solution
+    # nodes are written as VTK Lagrange cells of degree `rd.N`, independently of `rd.Nplot`.
+    @testset "VTK order of solution nodes" begin
+        function tensor_product_wedge(N; kwargs...)
+            return TensorProductWedge(RefElemData(Tri(), N; kwargs...),
+                                      RefElemData(Line(), N; kwargs...))
+        end
+        cases = [(Tri(), N -> Polynomial()), (Quad(), N -> Polynomial()),
+            (Hex(), N -> Polynomial()), (Wedge(), N -> Polynomial()),
+            (Tet(), N -> Polynomial()), (Quad(), N -> Polynomial{Gauss}()),
+            (Quad(), N -> SBP()), (Hex(), N -> SBP()),
+            (Wedge(), N -> tensor_product_wedge(N))]
+        @testset "$elem, $(nameof(typeof(approx_type(1))))" for (elem, approx_type) in cases
+            for N in 1:5
+                # default `Nplot = 10`
+                rd = approx_type(N) isa TensorProductWedge ?
+                     RefElemData(elem, approx_type(N)) :
+                     RefElemData(elem, approx_type(N), N)
+                perm = StartUpDG.SUD_solution_nodes_to_vtk_order(rd)
+                @test length(perm) == length(rd.r)
+                @test isperm(perm)
+
+                # For N <= 2, the solution nodes are equidistant
+                if N <= 2
+                    nodes_vtk = StartUpDG.vtk_order(elem, N)
+                    @test all(isapprox(collect(getindex.(rd.rst, perm[i])), nodes_vtk[:, i];
+                                       atol = 1e-12) for i in eachindex(perm))
+                end
+
+                # Cross-check with the permutation of the equidistant plotting nodes of
+                # degree N, which are ordered in the same way as the solution nodes
+                rd_plot = approx_type(N) isa TensorProductWedge ?
+                          RefElemData(elem, tensor_product_wedge(N; Nplot = N)) :
+                          RefElemData(elem, approx_type(N), N; Nplot = N)
+                @test perm == StartUpDG.SUD_to_vtk_order(rd_plot)
+            end
+        end
+
+        # SBP nodes on simplices are not warp & blend nodes
+        rd = RefElemData(Tri(), SBP(), 2)
+        md = MeshData(uniform_mesh(Tri(), 2)..., rd)
+        @test_throws ArgumentError StartUpDG.SUD_solution_nodes_to_vtk_order(rd)
+        @test_throws ArgumentError export_to_vtk(rd, md, [md.x], "sbp_tri";
+                                                 equi_dist_nodes = false)
     end
 
     @testset "TensorProduct VTKWriter" begin
